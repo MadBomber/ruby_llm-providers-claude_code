@@ -12,23 +12,25 @@ module RubyLLM
         DEFAULT_COMMAND = 'claude'
         DEFAULT_TIMEOUT = 600
         SYSTEM_PROMPT_MODES = %w[append replace].freeze
+        CALLABLE = ->(value) { value.respond_to?(:call) }
 
         attr_reader :command, :cwd, :timeout, :permission_mode, :args, :system_prompt_mode, :env, :session_id,
                     :on_event
 
         def initialize(config, provider_options = {})
-          opts = self.class.namespaced(provider_options)
+          parse = self.class
+          opts = parse.namespaced(provider_options)
           @command            = opts.fetch(:command) { config.claude_code_command } || DEFAULT_COMMAND
           @cwd                = opts.fetch(:cwd) { config.claude_code_cwd }
-          @timeout            = self.class.positive_or_nil(opts.fetch(:timeout) { timeout_default(config) })
+          @timeout            = parse.positive_or_nil(opts.fetch(:timeout) { timeout_default(config) })
           @permission_mode    = opts.fetch(:permission_mode) { config.claude_code_permission_mode }&.to_s
-          @args               = self.class.split_args(opts.fetch(:args) { config.claude_code_args })
-          @system_prompt_mode = self.class.mode(opts.fetch(:system_prompt_mode) do
+          @args               = parse.split_args(opts.fetch(:args) { config.claude_code_args })
+          @system_prompt_mode = parse.mode(opts.fetch(:system_prompt_mode) do
             config.claude_code_system_prompt_mode
           end)
-          @env                = self.class.stringify(opts.fetch(:env) { config.claude_code_env })
+          @env                = parse.stringify(opts.fetch(:env) { config.claude_code_env })
           @session_id         = opts[:session_id]
-          @on_event           = self.class.callable(opts[:on_event])
+          @on_event           = parse.callable(opts[:on_event])
           @resume             = opts.fetch(:resume) { config.claude_code_resume.nil? || config.claude_code_resume }
         end
 
@@ -76,14 +78,15 @@ module RubyLLM
 
           # A hook handed each parsed stream-json event, or nil.
           def callable(value)
-            return nil if value.nil?
-            return value if value.respond_to?(:call)
-
-            raise ArgumentError, 'claude_code on_event must respond to #call'
+            case value
+            when nil, CALLABLE then value
+            else raise ArgumentError, 'claude_code on_event must respond to #call'
+            end
           end
 
+          # String keys and values; nil (nil.to_h is {}) gives no variables.
           def stringify(value)
-            (value || {}).to_h.to_h { |key, item| [key.to_s, item.to_s] }
+            value.to_h { |key, item| [key.to_s, item.to_s] }
           end
         end
 
