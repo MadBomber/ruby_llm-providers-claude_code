@@ -69,6 +69,7 @@ RubyLLM.configure do |config|
   config.claude_code_system_prompt_mode = 'append'
   config.claude_code_env                = { 'CLAUDE_CODE_MAX_OUTPUT_TOKENS' => '32000' }
   config.claude_code_resume             = true
+  config.claude_code_isolate_tools      = true
 end
 ```
 
@@ -93,6 +94,7 @@ chat = RubyLLM.chat(model: 'sonnet', provider: :claude_code)
 | `system_prompt_mode` | `append` | How `with_instructions` reaches the CLI: `append` adds to Claude Code's own system prompt, `replace` uses the instructions instead of it |
 | `env` | none | Extra environment variables for the CLI process, as a hash; keys and values are stringified |
 | `resume` | `true` | Reuse the CLI session across turns; `false` starts a fresh session for every completion |
+| `isolate_tools` | `true` | A run given RubyLLM tools gets only those: `--strict-mcp-config --tools ""` turn off the agent's built-in tools and other MCP servers. `false` lends the tools alongside the agent's own |
 | `session_id` | none | Per-chat only: continue this CLI session regardless of the transcript (see Sessions) |
 | `on_event` | none | Per-chat only: a callable handed every parsed stream-json event (see Watching the agent) |
 
@@ -166,6 +168,40 @@ block. If the callable raises, or a streaming block passed to `ask` raises,
 the CLI's process group is killed (TERM, then KILL after the grace period)
 and the error propagates. A host can use this to stop a run mid-way.
 
+## RubyLLM tools
+
+The agent runs its own tool loop in the `claude` process, so it cannot call a
+Ruby object directly. For each completion with tools, the provider starts a
+`ToolBridge`: an MCP server (Streamable HTTP) inside your Ruby process that
+serves exactly the chat's tools. The CLI gets its address with
+`--mcp-config` and permission to use it with `--allowedTools mcp__tools`;
+every call the agent makes runs `tool.call(**arguments)` on your tool object,
+in your process. The bridge stops when the completion ends.
+
+```ruby
+chat = RubyLLM.chat(model: 'haiku', provider: :claude_code).with_tools(Weather)
+chat.ask('What is the weather in Paris?')   # the agent calls Weather#execute here
+```
+
+Parallel completions never share a bridge, so they cannot reach each other's
+tools:
+
+- each bridge listens on `127.0.0.1` on a port the OS assigns (port 0);
+- its URL has a random path, and every request must carry that bridge's own
+  random bearer token, or it is refused with 401;
+- its config goes to the CLI inline as JSON, never through a shared file;
+- one bridge runs its calls one at a time, as a RubyLLM chat runs its tools;
+  separate bridges run independently.
+
+The agent, not RubyLLM, decides when to call a tool, so RubyLLM's
+`before_tool_call` / `after_tool_result` callbacks do not fire. Anything
+wrapped around the tool instance itself (a guard, a counter, a logger) does.
+A tool's error (an exception, or a Hash with `:error`) reaches the agent as an
+MCP tool result with `isError`. With `isolate_tools` (the default) the run
+sees only your tools. The agent still reads `CLAUDE.md` and settings from
+`cwd`; pass `args: ['--setting-sources', '']` and a neutral `cwd` to keep
+project context out.
+
 ## Models
 
 The model id goes straight to `claude --model`: an alias (`opus`, `sonnet`,
@@ -198,7 +234,7 @@ chat.provider.session.id                                        # the CLI sessio
 | `with_thinking(effort:)` | `--effort` (low, medium, high, xhigh, max) |
 | Token counts and cost | From the CLI result, including cache reads and writes and `total_cost_usd` |
 | Attachments | Noted in the prompt as `[Attached file 'name': path]`; the agent opens local files itself |
-| RubyLLM tools (`with_tools`) | **Not supported**: raises `UnsupportedFeatureError`. The agent uses its own tools and MCP servers. The provider class answers `accepts_tools?` with `false` so a host application can skip attaching tools |
+| RubyLLM tools (`with_tools`) | Lent to the agent for the run through a private MCP server in this process; see RubyLLM tools. `accepts_tools?` answers `true` |
 | temperature, max tokens | Ignored (logged at debug level) |
 
 The streamed text is everything the agent says along the way; the returned
@@ -206,6 +242,7 @@ message content is its final result.
 
 ## Safety
 
+A run without RubyLLM tools (or with `isolate_tools: false`) keeps the agent's own tools.
 In batch mode the agent can edit files and run commands in `cwd` under its
 usual permission rules. Set `permission_mode` (or pass `--allowedTools` via
 `args`) deliberately rather than relying on defaults you have not looked at.

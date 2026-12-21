@@ -19,8 +19,10 @@ module RubyLLM
         # @param system_prompt [String, nil] sent only when starting a session
         # @param schema [Hash, nil] RubyLLM schema payload for structured output
         # @param effort [String, nil] one of EFFORTS
+        # @param bridge [ToolBridge, nil] lends the chat's RubyLLM tools to the agent
         # @return [Array<String>]
-        def build(model: nil, stream: false, resume_id: nil, system_prompt: nil, schema: nil, effort: nil)
+        # :reek:LongParameterList -- one keyword per optional CLI feature
+        def build(model: nil, stream: false, resume_id: nil, system_prompt: nil, schema: nil, effort: nil, bridge: nil)
           argv = [@settings.command, '-p', '--output-format', stream ? 'stream-json' : 'json']
           argv.push('--verbose', '--include-partial-messages') if stream
           argv.push('--model', model.to_s) if self.class.named?(model)
@@ -29,6 +31,7 @@ module RubyLLM
           argv.push('--permission-mode', @settings.permission_mode) if @settings.permission_mode
           argv.push('--json-schema', JSON.generate(self.class.schema_definition(schema))) if schema
           argv.push('--effort', effort) if effort
+          argv.concat(bridge.cli_args) if bridge
           argv.concat(@settings.args)
         end
 

@@ -17,6 +17,10 @@ module RubyLLM
         attr_reader :command, :cwd, :timeout, :permission_mode, :args, :system_prompt_mode, :env, :session_id,
                     :on_event
 
+        # @return [Boolean] whether a run given RubyLLM tools gets only those
+        #   (no built-in tools, no other MCP servers); default true
+        attr_reader :isolate_tools
+
         def initialize(config, provider_options = {})
           parse = self.class
           opts = parse.namespaced(provider_options)
@@ -32,7 +36,11 @@ module RubyLLM
           @session_id         = opts[:session_id]
           @on_event           = parse.callable(opts[:on_event])
           @resume             = opts.fetch(:resume) { config.claude_code_resume.nil? || config.claude_code_resume }
+          @isolate_tools      = opts.fetch(:isolate_tools) { config.claude_code_isolate_tools } != false
         end
+
+        # @return [Hash] the Runner#run options for the CLI process: cwd, timeout, env
+        def process_options = { cwd:, timeout:, env: }
 
         # False when every completion must start a fresh CLI session.
         def resume?

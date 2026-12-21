@@ -9,6 +9,7 @@ require 'ruby_llm/providers/claude_code/transcript'
 require 'ruby_llm/providers/claude_code/session'
 require 'ruby_llm/providers/claude_code/runner'
 require 'ruby_llm/providers/claude_code/response'
+require 'ruby_llm/providers/claude_code/tool_bridge'
 
 module RubyLLM
   module Providers
@@ -25,6 +26,14 @@ module RubyLLM
     #   require 'ruby_llm/providers/claude_code'
     #   chat = RubyLLM.chat(model: 'sonnet', provider: :claude_code)
     #   chat.ask('Summarise the README in this directory')
+    #
+    # RubyLLM tools (chat.with_tools) are lent to the agent for the run: a
+    # ToolBridge serves them as an MCP server on a private localhost port,
+    # and each call the agent makes runs on the tool object in this process.
+    # Such a run gets only those tools (no built-in tools, no other MCP
+    # servers) unless isolate_tools: false. The agent runs its own tool
+    # loop, so RubyLLM's before_tool_call/after_tool_result callbacks do not
+    # fire; anything wrapped around the tool instance itself does.
     #
     # The agent's own tool calls never reach RubyLLM's tool callbacks. To
     # watch them, pass on_event: a callable handed every parsed stream-json
@@ -56,6 +65,7 @@ module RubyLLM
             claude_code_system_prompt_mode
             claude_code_env
             claude_code_resume
+            claude_code_isolate_tools
           ]
         end
 
@@ -72,10 +82,10 @@ module RubyLLM
           true
         end
 
-        # The agent runs its own tools; RubyLLM tools cannot be handed to it.
+        # RubyLLM tools are lent to the agent through a ToolBridge.
         # Hosts such as aia check this before attaching tools or MCP servers.
         def accepts_tools?
-          false
+          true
         end
 
         def display_name
@@ -108,22 +118,23 @@ module RubyLLM
       # :reek:LongParameterList -- the keyword set is RubyLLM's Provider#complete contract
       def complete(messages, model:, tools: {}, provider_options: {}, schema: nil, thinking: nil,
                    temperature: nil, max_output_tokens: nil, before_request: [], **, &block)
-        reject_tools!(tools)
         log_ignored(temperature:, max_output_tokens:)
         settings   = Settings.new(@config, provider_options)
+        bridge     = ToolBridge.start(tools, isolate: settings.isolate_tools) unless tools.nil? || tools.empty?
         plan       = session.plan(messages, session_id: settings.session_id, resume: settings.resume?)
         transcript = Transcript.new(plan.messages)
-        argv       = build_argv(settings, model, transcript, plan, schema, thinking, block)
+        argv       = build_argv(settings, model, transcript, plan, schema, thinking, block, bridge)
         before_request.each { |hook| hook.call({ argv: argv, prompt: transcript.prompt }) }
         response   = Response.new(model: model, schema: schema)
-        run        = runner.run(argv, stdin: transcript.prompt, cwd: settings.cwd, timeout: settings.timeout,
-                                      env: settings.env) do |line|
+        run        = runner.run(argv, stdin: transcript.prompt, **settings.process_options) do |line|
           event = response.ingest(line) { |chunk| block&.call(chunk) }
           settings.on_event&.call(event) if event
         end
         message = response.message(run)
         session.record(messages, message, id: response.session_id)
         message
+      ensure
+        bridge&.stop
       end
 
       # A static catalog: the CLI's aliases plus "default" for its own choice.
@@ -137,14 +148,16 @@ module RubyLLM
         self.class.runner || Runner.new
       end
 
-      def build_argv(settings, model, transcript, plan, schema, thinking, block)
+      # :reek:LongParameterList -- each argument feeds one CLI option
+      def build_argv(settings, model, transcript, plan, schema, thinking, block, bridge)
         Command.new(settings).build(
           model: self.class.model_id(model),
           stream: !(block.nil? && settings.on_event.nil?),
           resume_id: plan.resume_id,
           system_prompt: transcript.system_prompt,
           schema: schema,
-          effort: self.class.effort_for(thinking)
+          effort: self.class.effort_for(thinking),
+          bridge: bridge
         )
       end
 
@@ -157,14 +170,6 @@ module RubyLLM
           modalities: { input: %w[text], output: %w[text] },
           metadata: { source: 'ruby_llm-providers-claude_code' }
         )
-      end
-
-      def reject_tools!(tools)
-        return if tools.nil? || tools.empty?
-
-        raise UnsupportedFeatureError,
-              'RubyLLM tools cannot be handed to the claude CLI; the agent brings its own tools. ' \
-              'Remove with_tools or choose another provider.'
       end
 
       def log_ignored(**options)

@@ -75,3 +75,26 @@ end
 def system_message(text)
   RubyLLM::Message.new(role: :system, content: text)
 end
+
+require 'net/http'
+
+# Talks to a ToolBridge the way the CLI does, from its --mcp-config entry.
+module ToolBridgeClient
+  module_function
+
+  # @param server [Hash] the mcpServers entry ('url', 'headers')
+  # @return [Hash, nil] the parsed reply; nil for an empty (202) one
+  def post(server, message, headers: server['headers'])
+    reply = raw(server['url'], JSON.generate(message), headers)
+    reply.body.to_s.empty? ? nil : JSON.parse(reply.body)
+  end
+
+  def raw(url, body, headers, verb: Net::HTTP::Post)
+    uri = URI(url)
+    request = verb.new(uri)
+    headers.to_h.each { |name, value| request[name] = value }
+    request['Content-Type'] = 'application/json'
+    request.body = body
+    Net::HTTP.start(uri.host, uri.port, open_timeout: 2, read_timeout: 5) { |http| http.request(request) }
+  end
+end

@@ -18,7 +18,7 @@ class TestClaudeCodeProvider < Minitest::Test
     assert_equal 'claude_code', Provider.slug
     assert_predicate Provider, :local?
     assert_predicate Provider, :assume_models_exist?
-    refute_predicate Provider, :accepts_tools?
+    assert_predicate Provider, :accepts_tools?
     assert_empty Provider.configuration_requirements
     assert_includes RubyLLM::Configuration.options, :claude_code_command
     refute_nil Provider::VERSION
@@ -102,13 +102,64 @@ class TestClaudeCodeProvider < Minitest::Test
     assert_includes call[:argv], '--permission-mode'
   end
 
-  def test_tools_are_rejected
-    Provider.runner = FakeRunner.new([ClaudeOutput.result('ok')])
-    tool = Class.new(RubyLLM::Tool) do
-      description 'noop'
-      def execute = 'x'
+  # A runner that, like the CLI, connects to the bridge named in --mcp-config
+  # and calls a tool before answering.
+  class BridgeCallingRunner < FakeRunner
+    attr_reader :tool_reply
+
+    def run(argv, **, &)
+      config = JSON.parse(argv[argv.index('--mcp-config') + 1])['mcpServers']['tools']
+      @tool_reply = ToolBridgeClient.post(config, { jsonrpc: '2.0', id: 1, method: 'tools/call',
+                                                    params: { name: 'echo', arguments: { text: 'hi' } } })
+      super
     end
-    assert_raises(Provider::UnsupportedFeatureError) { chat.with_tools(tool).ask('x') }
+  end
+
+  def echo_tool
+    Class.new(RubyLLM::Tool) do
+      description 'Echoes its text'
+      parameter :text, description: 'what to echo'
+      def name = 'echo'
+      def execute(text:) = "echo: #{text}"
+    end
+  end
+
+  def test_tools_are_lent_to_the_agent_through_a_bridge
+    Provider.runner = BridgeCallingRunner.new([ClaudeOutput.result('done')])
+    reply = chat.with_tools(echo_tool).ask('use echo')
+    argv  = Provider.runner.calls.first[:argv]
+
+    assert_equal 'done', reply.content
+    assert_equal 'echo: hi', Provider.runner.tool_reply.dig('result', 'content', 0, 'text')
+    assert_includes argv, '--strict-mcp-config'
+    assert_equal ['--allowedTools', 'mcp__tools'], argv[argv.index('--allowedTools'), 2]
+  end
+
+  def test_the_bridge_is_closed_after_the_run
+    Provider.runner = BridgeCallingRunner.new([ClaudeOutput.result('done')])
+    chat.with_tools(echo_tool).ask('use echo')
+    config = JSON.parse(Provider.runner.calls.first[:argv].then { |argv| argv[argv.index('--mcp-config') + 1] })
+
+    assert_raises(Errno::ECONNREFUSED) do
+      ToolBridgeClient.post(config['mcpServers']['tools'], { jsonrpc: '2.0', id: 2, method: 'ping' })
+    end
+  end
+
+  def test_isolate_tools_false_keeps_the_agents_own_tools
+    Provider.runner = BridgeCallingRunner.new([ClaudeOutput.result('done')])
+    chat.with_tools(echo_tool).with_provider_options(claude_code: { isolate_tools: false }).ask('x')
+    argv = Provider.runner.calls.first[:argv]
+
+    assert_includes argv, '--mcp-config'
+    refute_includes argv, '--strict-mcp-config'
+    refute_includes argv, '--tools'
+  end
+
+  def test_a_run_without_tools_starts_no_bridge
+    Provider.runner = FakeRunner.new([ClaudeOutput.result('ok')])
+    chat.ask('x')
+
+    refute_includes Provider.runner.calls.first[:argv], '--mcp-config'
   end
 
   def test_cli_error_surfaces

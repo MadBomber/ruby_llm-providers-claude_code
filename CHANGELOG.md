@@ -1,5 +1,20 @@
 ## [Unreleased]
 
+### Added
+
+- RubyLLM tools (`with_tools`) work: each completion lends them to the agent
+  through a `ToolBridge`, a private MCP server (Streamable HTTP) in the Ruby
+  process on an OS-assigned `127.0.0.1` port with a random path and bearer
+  token, passed to the CLI inline with `--mcp-config` and
+  `--allowedTools mcp__tools`. Parallel completions each get their own bridge.
+  `accepts_tools?` now answers `true`.
+- `isolate_tools` option (default `true`): a run given RubyLLM tools gets only
+  those (`--strict-mcp-config --tools ""`).
+
+### Removed
+
+- The `UnsupportedFeatureError` raised for `with_tools` (the class remains).
+
 ## [0.0.2] - 2026-11-21
 
 ### Added
