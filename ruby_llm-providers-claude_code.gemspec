@@ -30,5 +30,5 @@ Gem::Specification.new do |spec|
   spec.files = Dir.glob('lib/**/*.rb') + %w[LICENSE.txt README.md CHANGELOG.md]
   spec.require_paths = ['lib']
 
-  spec.add_dependency 'ruby_llm', '>= 2.1', '< 3'
+  spec.add_dependency 'ruby_llm', '>= 2.1', '< 2.3'
 end
